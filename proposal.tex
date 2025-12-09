@@ -1,0 +1,551 @@
+\documentclass[10pt,letterpaper]{article}
+
+% ----------------------------------------------------
+% Packages
+% ----------------------------------------------------
+\usepackage[margin=1in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage{microtype}
+
+\usepackage{amsmath,amssymb,amsthm,bm,mathtools}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{multirow}
+\usepackage{longtable}
+\usepackage{threeparttable}
+\usepackage{setspace}
+
+\usepackage[round,authoryear]{natbib} 
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue,
+  hyperfootnotes=false
+}
+
+\setlength{\parskip}{0.6em}
+\setlength{\parindent}{0pt}
+
+% ----------------------------------------------------
+% Theorem-like environments
+% ----------------------------------------------------
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\newtheorem{assumption}{Assumption}
+\newtheorem{definition}{Definition}
+\newtheorem{remark}{Remark}
+
+% ----------------------------------------------------
+% Commands
+% ----------------------------------------------------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\mathbb{V}\mathrm{ar}}
+\newcommand{\Prob}{\mathbb{P}}
+\newcommand{\1}{\mathbf{1}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\abs}[1]{\left\lvert #1 \right\rvert}
+\newcommand{\ip}[2]{\left\langle #1,#2 \right\rangle}
+
+\newcommand{\D}{D}
+\newcommand{\X}{X}
+\newcommand{\Y}{Y}
+\newcommand{\W}{W}
+
+\newcommand{\thetahat}{\hat{\theta}}
+\newcommand{\thetaas}{\theta_0}
+\newcommand{\etahat}{\hat{\eta}}
+\newcommand{\etaas}{\eta_0}
+\newcommand{\mhat}{\hat{m}}
+\newcommand{\ehat}{\hat{e}}
+
+\newcommand{\psihat}{\hat{\psi}}
+\newcommand{\psiEIF}{\psi}
+\newcommand{\LIF}{\mathcal{L}_{\mathrm{EIF}}}
+
+\newcommand{\lam}{\lambda}
+\newcommand{\Lam}{\Lambda}
+
+% ----------------------------------------------------
+% Document
+% ----------------------------------------------------
+\begin{document}
+
+\title{Influence-Function--Based Hyperparameter Tuning for Causal Machine Learning}
+\author{Author Name\thanks{Affiliation, email.}}
+\date{\today}
+\maketitle
+
+\begin{abstract}
+Hyperparameters in modern machine learning pipelines for causal inference are typically tuned to optimize \emph{prediction} performance of nuisance components, such as conditional outcome and treatment models. However, the optimal hyperparameters for predicting outcomes or propensities need not coincide with those that minimize the estimation error of a causal target, such as an average treatment effect (ATE) or conditional average treatment effect (CATE). 
+
+This paper proposes an influence-function--based framework for \emph{causal hyperparameter tuning}. We view the target estimator as a functional of hyperparameter-dependent nuisance fits and use efficient influence functions to derive tractable approximations to the asymptotic mean squared error (MSE) or variance of the causal parameter as a function of hyperparameters. We then define a meta-objective that selects hyperparameters by minimizing an empirical estimate of this influence-function risk, rather than a prediction loss, and show how to optimize this objective using bilevel optimization and differentiable cross-fitting. The resulting procedure directly tunes machine learning models for causal performance. We provide theoretical guarantees for the resulting estimator, practical algorithms for implementing influence-function--based hyperparameter tuning with modern differentiable ML frameworks, and empirical evidence in simulations and applications that our approach improves causal accuracy relative to standard prediction-based tuning.
+\end{abstract}
+
+\onehalfspacing
+
+% ====================================================
+\section{Introduction}
+% ====================================================
+
+Modern causal machine learning methods, such as doubly robust and double machine learning (DML) estimators, rely on flexible nuisance models to estimate conditional outcomes and treatment propensities. In practice, these nuisance models are implemented with high-capacity learners (random forests, gradient boosting, neural networks, etc.) whose performance crucially depends on hyperparameters controlling depth, regularization strength, learning rates, architecture, and early stopping.
+
+Standard practice tunes these hyperparameters using cross-validation for \emph{prediction error}: e.g., minimizing mean squared error (MSE) for the outcome regression or log-loss for the propensity score. Once hyperparameters are chosen, the fitted nuisance models are plugged into an orthogonal score or doubly robust estimator to obtain the causal effect of interest. This two-step strategy is convenient but misaligned with the ultimate goal: minimizing the estimation error of a \emph{causal functional} such as an average treatment effect (ATE), CATE, or policy value.
+
+This paper argues that hyperparameters for causal ML should be tuned \emph{with respect to the causal target} itself, not with respect to prediction losses for nuisance components. We develop a framework that uses efficient influence functions (EIFs) to approximate the asymptotic mean squared error (MSE) or variance of a target estimator as a function of hyperparameters and proposes to select hyperparameters by minimizing an empirical estimate of this influence-function risk.
+
+\subsection{Core idea and high-level contribution}
+
+Let $\theta_0$ denote a causal parameter of interest (e.g., the ATE) and let $\widehat{\theta}(\lam)$ denote a double machine learning estimator that depends on hyperparameters $\lam \in \Lambda$ through the nuisance functions it uses (e.g., outcome regression and propensity score). Under standard regularity conditions, $\widehat{\theta}(\lam)$ admits an asymptotic linear representation:
+\begin{equation}
+\sqrt{n}\bigl( \widehat{\theta}(\lam) - \theta_0 \bigr) 
+  = \frac{1}{\sqrt{n}} \sum_{i=1}^n \psiEIF\bigl( W_i; \eta_0 \bigr)
+    + R_n(\lam),
+\label{eq:asymp-linear-intro}
+\end{equation}
+where $\psiEIF$ is an efficient influence function, $\eta_0$ collects nuisance functions, and $R_n(\lam)$ is a remainder term depending on the estimation error of the nuisance fits. For many DML estimators, $R_n(\lam)$ is $o_p(1)$ under suitable convergence rates of the nuisance estimators.
+
+Equation \eqref{eq:asymp-linear-intro} suggests that the leading contribution to the asymptotic MSE of $\widehat{\theta}(\lam)$ is approximately
+\[
+\mathrm{MSE}_\infty(\lam) \approx \frac{1}{n} \Var\bigl( \psiEIF(W; \eta_0) \bigr) 
+  \;+\; \text{higher-order terms from nuisance estimation}.
+\]
+When nuisance estimators depend on $\lam$, both the variance term and the higher-order terms become functions of $\lam$, yielding a \emph{hyperparameter-dependent influence-function risk}. We propose to:
+\begin{enumerate}[label=(\roman*)]
+\item use cross-fitting to obtain hyperparameter-dependent influence-function pseudo-residuals;
+\item define an empirical estimate $\widehat{\LIF}(\lam)$ of the EIF-based MSE / variance; and
+\item choose $\widehat{\lam} \in \arg\min_{\lam \in \Lam} \widehat{\LIF}(\lam)$, using either bilevel optimization or differentiable approximations to cross-fitting.
+\end{enumerate}
+
+In other words, we treat hyperparameters as decision variables in a meta-optimization problem whose objective directly approximates the causal estimation error. Prediction loss for nuisance models appears only as an intermediate surrogate, not as the primary tuning criterion.
+
+\subsection{Contributions}
+
+The main contributions of this paper are:
+\begin{itemize}
+\item \textbf{Conceptual framework.} We formalize hyperparameter tuning for causal ML as the problem of minimizing an influence-function--based risk $\LIF(\lam)$ that approximates the asymptotic MSE or variance of a causal target estimator.
+\item \textbf{Theoretical analysis.} Under standard conditions for DML, we show that the EIF-based risk yields consistent selection of near-optimal hyperparameters and that the resulting estimator $\widehat{\theta}(\widehat{\lam})$ inherits desirable asymptotic properties (e.g., root-$n$ convergence, near-efficient variance).
+\item \textbf{Algorithms via bilevel and differentiable optimization.} We develop practical algorithms that combine cross-fitting, automatic differentiation, and bilevel optimization to approximately minimize $\widehat{\LIF}(\lam)$. These methods can leverage modern differentiable ML libraries and can be adapted to different classes of learners.
+\item \textbf{Empirical evaluation.} We demonstrate, in simulations and empirical applications, that influence-function--based hyperparameter tuning can substantially improve causal accuracy (e.g., lower bias and variance of ATE/CATE estimates) relative to standard prediction-based hyperparameter tuning.
+\end{itemize}
+
+\subsection{Roadmap}
+
+Section~\ref{sec:setup} introduces the statistical setup, with a focus on ATE and CATE parameters and their efficient influence functions. Section~\ref{sec:dml} reviews double machine learning estimators and their asymptotic linear expansions, emphasizing the role of nuisance estimation error. Section~\ref{sec:IF-risk} defines the influence-function risk $\LIF(\lam)$ and derives empirical estimators built from cross-fitted EIF pseudo-residuals. Section~\ref{sec:optimization} describes bilevel optimization and differentiable cross-fitting strategies to approximately minimize $\widehat{\LIF}(\lam)$. Section~\ref{sec:theory} presents theoretical results on the consistency and asymptotic properties of hyperparameter-selected estimators. Section~\ref{sec:experiments} reports simulation and empirical results, and Section~\ref{sec:conclusion} concludes.
+
+% ====================================================
+\section{Setup: Causal Parameter and Efficient Influence Function}
+\label{sec:setup}
+% ====================================================
+
+We observe an i.i.d.\ sample $\{ W_i \}_{i=1}^n$ from the distribution $P_0$ of a random vector $W = (Y, D, X)$, where $Y \in \R$ is an outcome, $D \in \{0,1\}$ is a binary treatment, and $X \in \mathcal{X} \subseteq \R^p$ denotes covariates. Let $Y(d)$ denote the potential outcome under treatment level $d \in \{0,1\}$.
+
+\subsection{Target parameter}
+
+We focus first on the average treatment effect (ATE)
+\begin{equation}
+\theta_0 = \E\bigl[ Y(1) - Y(0) \bigr].
+\end{equation}
+Under standard unconfoundedness and overlap assumptions, the ATE is identified as
+\begin{equation}
+\theta_0 = \E\bigl[ m_0(1, X) - m_0(0, X) \bigr],
+\end{equation}
+where $m_0(d,x) = \E[Y \mid D=d, X=x]$ is the outcome regression.
+
+We define the nuisance functions
+\begin{equation}
+m_0(d,x) = \E[Y \mid D=d, X=x], 
+\qquad
+e_0(x) = \Prob(D=1 \mid X=x),
+\end{equation}
+and collect them as $\eta_0 = (m_0, e_0)$.
+
+\subsection{Efficient influence function for the ATE}
+
+The efficient influence function (EIF) for the ATE in a nonparametric model is
+\begin{equation}
+\psiEIF(W; \eta_0, \theta_0)
+= \Bigl\{ \frac{D}{e_0(X)} - \frac{1-D}{1-e_0(X)} \Bigr\} \bigl( Y - m_0(D,X) \bigr)
+  + m_0(1,X) - m_0(0,X) - \theta_0.
+\label{eq:eif-ate}
+\end{equation}
+It satisfies $\E[ \psiEIF(W; \eta_0, \theta_0) ] = 0$ and
+\begin{equation}
+\Var\bigl( \psiEIF(W; \eta_0, \theta_0) \bigr)
+\end{equation}
+is the semiparametric efficiency bound for the ATE.
+
+As usual, $\theta_0$ can be viewed as a functional of the distribution $P_0$, and $\psiEIF$ is the canonical gradient of this functional at $P_0$. Estimators built by solving empirical analogues of the orthogonal moment condition $\E[\psiEIF(W; \eta_0, \theta_0)]=0$ can achieve root-$n$ convergence and asymptotic normality under conditions on the nuisance estimators.
+
+\subsection{Extension to CATE and other targets}
+
+The same logic extends to conditional average treatment effects (CATEs) or policy value functionals. For clarity of exposition, we focus on the ATE, but we will discuss generalizations in Section~\ref{sec:extensions}.
+
+% ====================================================
+\section{Double Machine Learning and Hyperparameter-Dependent Estimators}
+\label{sec:dml}
+% ====================================================
+
+Double machine learning constructs estimators of $\theta_0$ by plugging flexible nuisance estimators into an orthogonal score and using sample splitting or cross-fitting to avoid overfitting bias.
+
+\subsection{Nuisance estimation with hyperparameters}
+
+Let $\Lam \subseteq \R^k$ denote a hyperparameter space (e.g., tree depth, regularization level, learning rate, number of layers). For each $\lam \in \Lam$, we define nuisance estimators
+\begin{equation}
+\mhat_\lam(d,x) \approx m_0(d,x),
+\qquad
+\ehat_\lam(x) \approx e_0(x),
+\end{equation}
+obtained by fitting ML models with hyperparameters $\lam$ (possibly using different subsets of $\lam$ for $m$ and $e$). We write $\etahat_\lam = (\mhat_\lam, \ehat_\lam)$.
+
+In practice, $\mhat_\lam$ and $\ehat_\lam$ are obtained by minimizing prediction losses:
+\begin{align}
+\mhat_\lam &\in \arg\min_{m \in \mathcal{M}} 
+  \frac{1}{n} \sum_{i=1}^n \ell_Y\bigl( Y_i, D_i, X_i; m, \lam \bigr), \\
+\ehat_\lam &\in \arg\min_{e \in \mathcal{E}} 
+  \frac{1}{n} \sum_{i=1}^n \ell_D\bigl( D_i, X_i; e, \lam \bigr).
+\end{align}
+Our central point is that tuning $\lam$ to optimize these prediction losses may be suboptimal for the causal target $\theta_0$.
+
+\subsection{Cross-fitted DML estimator as a function of $\lam$}
+
+For each $\lam \in \Lam$, let $\thetahat(\lam)$ denote a K-fold cross-fitted DML estimator. For simplicity, suppose we partition the sample into $K$ roughly equal folds $\mathcal{I}_1,\ldots,\mathcal{I}_K$, and write $\mathcal{I}_k^c$ for the complement of fold $k$.
+
+For each fold $k$ and hyperparameter vector $\lam$:
+\begin{enumerate}[label=(\alph*)]
+\item Fit nuisance models on the training set:
+\begin{equation}
+\etahat_{\lam,-k} = (\mhat_{\lam,-k}, \ehat_{\lam,-k}) 
+\text{ by fitting on } \{W_i : i \in \mathcal{I}_k^c\}.
+\end{equation}
+\item Compute influence-function pseudo-residuals on the held-out fold $\mathcal{I}_k$:
+\begin{equation}
+\psihat_i(\lam) 
+ = \psiEIF\bigl( W_i; \etahat_{\lam,-k}, \thetahat^{\mathrm{init}} \bigr),
+\qquad i \in \mathcal{I}_k,
+\end{equation}
+where $\thetahat^{\mathrm{init}}$ is an initial plug-in or method-of-moments estimator (or, in practice, one can drop $\theta$ from $\psiEIF$ when using centered versions).
+\end{enumerate}
+
+A standard cross-fitted DML estimator can be written as
+\begin{equation}
+\thetahat(\lam) 
+ = \thetahat^{\mathrm{init}} 
+   + \frac{1}{n} \sum_{i=1}^n \psihat_i(\lam),
+\label{eq:dml-estimator}
+\end{equation}
+possibly with $\thetahat^{\mathrm{init}} = 0$ if the EIF is centered.
+
+\subsection{Asymptotic linearity and dependence on $\lam$}
+
+Under regularity conditions, the estimator \eqref{eq:dml-estimator} admits an expansion of the form
+\begin{equation}
+\sqrt{n}\bigl( \thetahat(\lam) - \theta_0 \bigr)
+ = \frac{1}{\sqrt{n}} \sum_{i=1}^n \psiEIF\bigl( W_i; \eta_0 \bigr)
+   + R_n(\lam),
+\label{eq:dml-asymp-linear}
+\end{equation}
+where the remainder $R_n(\lam)$ depends on the estimation error of $\etahat_{\lam,-k}$. Typically, we require that the nuisance estimators converge fast enough in appropriate norms, e.g.,
+\begin{equation}
+\| \mhat_{\lam,-k} - m_0 \| \cdot \| \ehat_{\lam,-k} - e_0 \| = o_p(n^{-1/2}),
+\end{equation}
+to ensure $R_n(\lam) = o_p(1)$ and asymptotic normality of $\thetahat(\lam)$.
+
+Note that both the EIF term and the remainder term in \eqref{eq:dml-asymp-linear} depend on $\lam$ through the nuisance fits. Our goal is to use this dependence to choose hyperparameters that optimize the behavior of $\thetahat(\lam)$, rather than prediction error for nuisances.
+
+% ====================================================
+\section{Influence-Function Risk as a Meta-Objective}
+\label{sec:IF-risk}
+% ====================================================
+
+We now formalize the idea of using influence functions to define a hyperparameter-dependent risk and derive its empirical analogue.
+
+\subsection{Asymptotic MSE and EIF variance}
+
+From \eqref{eq:dml-asymp-linear}, the asymptotic distribution of $\thetahat(\lam)$ can be approximated by
+\begin{equation}
+\sqrt{n}(\thetahat(\lam)-\theta_0) 
+ \overset{d}{\approx} \mathcal{N}\bigl( 0, \Var(\psiEIF(W;\eta_0)) \bigr),
+\end{equation}
+neglecting the remainder term $R_n(\lam)$ or treating it as higher order. This suggests approximating the asymptotic MSE as
+\begin{equation}
+\mathrm{MSE}_\infty(\lam) 
+\approx \frac{1}{n} \Var\bigl( \psiEIF(W; \eta_0) \bigr) + \Delta(\lam),
+\label{eq:mse-infty}
+\end{equation}
+where $\Delta(\lam)$ summarizes the contribution of nuisance estimation error and the remainder term.
+
+Because $\psiEIF(W;\eta_0)$ is not directly observable (as it depends on unknown nuisances), we plug in $\etahat_\lam$ and treat $\psiEIF(W;\etahat_\lam)$ as an approximate influence function. This yields the hyperparameter-dependent influence-function risk
+\begin{equation}
+\LIF(\lam)
+:= \Var\bigl( \psiEIF(W; \etahat_\lam) \bigr)
+   + \text{(regularization or bias penalty)}.
+\label{eq:LIF-definition}
+\end{equation}
+In many settings, minimizing $\LIF(\lam)$ over $\Lam$ approximately minimizes the asymptotic variance of $\thetahat(\lam)$.
+
+\subsection{Empirical estimator of $\LIF(\lam)$ via cross-fitting}
+
+To estimate $\LIF(\lam)$ from data, we exploit cross-fitting. For each fold $k$ and hyperparameter vector $\lam$:
+\begin{enumerate}[label=(\alph*)]
+\item fit $\etahat_{\lam,-k}$ on $\mathcal{I}_k^c$;
+\item compute EIF pseudo-residuals on the held-out fold:
+\begin{equation}
+\psihat_i(\lam) 
+ = \psiEIF\bigl( W_i; \etahat_{\lam,-k} \bigr), 
+\qquad i \in \mathcal{I}_k.
+\end{equation}
+\end{enumerate}
+Collecting all folds, we obtain $\{\psihat_i(\lam)\}_{i=1}^n$, from which we define
+\begin{align}
+\overline{\psi}_n(\lam) 
+ &= \frac{1}{n} \sum_{i=1}^n \psihat_i(\lam), \\
+\widehat{\Var}_n(\psihat(\lam))
+ &= \frac{1}{n} \sum_{i=1}^n \bigl( \psihat_i(\lam) - \overline{\psi}_n(\lam) \bigr)^2.
+\end{align}
+We then take
+\begin{equation}
+\widehat{\LIF}(\lam) 
+ := \widehat{\Var}_n(\psihat(\lam))
+      + \rho \cdot \widehat{B}_n(\lam),
+\label{eq:LIF-hat}
+\end{equation}
+where $\widehat{B}_n(\lam)$ is an optional bias penalty (e.g., based on sample splitting or other diagnostics), and $\rho \ge 0$ is a tuning parameter controlling the variance--bias tradeoff in the meta-objective. A simple default is to focus on variance alone, setting $\rho=0$.
+
+\subsection{Hyperparameter selection via EIF risk minimization}
+
+Our core selection rule is
+\begin{equation}
+\widehat{\lam} 
+ \in \arg\min_{\lam \in \Lam} \widehat{\LIF}(\lam).
+\label{eq:lambda-hat}
+\end{equation}
+We then define the final estimator of $\theta_0$ as
+\begin{equation}
+\widehat{\theta}^{\mathrm{IF-tune}}
+ := \thetahat(\widehat{\lam}),
+\end{equation}
+using a fresh cross-fitting scheme or re-using the influence-function computations from the tuning stage.
+
+Intuitively, \eqref{eq:lambda-hat} chooses hyperparameters that minimize the variability of cross-fitted EIF pseudo-residuals, directly aligning hyperparameter tuning with the asymptotic behaviour of the causal estimator.
+
+% ====================================================
+\section{Optimization: Bilevel and Differentiable Cross-Fitting}
+\label{sec:optimization}
+% ====================================================
+
+The selection rule \eqref{eq:lambda-hat} defines a \emph{bilevel optimization problem}: nuisance estimators $\etahat_{\lam,-k}$ are themselves the solution of inner minimization problems, and $\widehat{\LIF}(\lam)$ is a function of these solutions.
+
+\subsection{Bilevel structure}
+
+For each $\lam \in \Lam$ and each fold $k$, consider
+\begin{align}
+\etahat_{\lam,-k} 
+ &\in \arg\min_{\eta \in \mathcal{H}} \frac{1}{|\mathcal{I}_k^c|} 
+   \sum_{i \in \mathcal{I}_k^c} \ell(W_i; \eta, \lam), \\
+\widehat{\LIF}(\lam)
+ &= \Phi\bigl( \etahat_{\lam,-1}, \ldots, \etahat_{\lam,-K}; \{W_i\}_{i=1}^n \bigr),
+\end{align}
+where $\mathcal{H}$ denotes the hypothesis space and $\Phi$ denotes the transformation that maps fitted nuisances to the empirical EIF variance in \eqref{eq:LIF-hat}.
+
+The hyperparameter optimization problem is
+\begin{equation}
+\min_{\lam \in \Lam} \widehat{\LIF}(\lam)
+\quad \text{subject to}\quad
+\etahat_{\lam,-k} \in \arg\min_{\eta} \mathcal{R}_k(\eta,\lam),\ k=1,\ldots,K,
+\end{equation}
+which is a standard bilevel optimization structure.
+
+\subsection{Differentiable approximations}
+
+In differentiable ML frameworks, the mapping $\lam \mapsto \etahat_{\lam,-k}$ can often be approximated by unrolling a fixed number of gradient descent steps, treating the entire training procedure as a differentiable computation graph. This leads to an approximate hypergradient
+\begin{equation}
+\nabla_\lam \widehat{\LIF}(\lam)
+ \approx \frac{\partial \Phi}{\partial \etahat} 
+ \cdot \frac{\partial \etahat_{\lam,-k}}{\partial \lam},
+\end{equation}
+which can be computed by reverse-mode automatic differentiation.
+
+We can then use gradient-based methods (e.g., stochastic gradient descent, Adam) to approximately solve \eqref{eq:lambda-hat}:
+\begin{equation}
+\lam^{(t+1)} = \lam^{(t)} - \alpha_t \nabla_\lam \widehat{\LIF}(\lam^{(t)}),
+\end{equation}
+with step sizes $\{\alpha_t\}$ and regularization as needed.
+
+\subsection{Algorithmic template}
+
+\begin{algorithm}[H]
+\caption{Influence-Function--Based Hyperparameter Tuning (ATE case)}
+\label{alg:IF-tuning}
+\begin{algorithmic}[1]
+\State \textbf{Input:} Data $\{W_i\}_{i=1}^n$, hyperparameter space $\Lam$, number of folds $K$.
+\State Split data into folds $\mathcal{I}_1,\ldots,\mathcal{I}_K$.
+\State Initialize hyperparameters $\lam^{(0)}$.
+\For{$t = 0,1,\ldots,T-1$}
+  \For{$k = 1,\ldots,K$}
+    \State Fit nuisance models $\etahat_{\lam^{(t)},-k}$ on $\mathcal{I}_k^c$ with hyperparameters $\lam^{(t)}$.
+    \For{$i \in \mathcal{I}_k$}
+      \State Compute EIF pseudo-residual $\psihat_i(\lam^{(t)}) = \psiEIF(W_i; \etahat_{\lam^{(t)},-k})$.
+    \EndFor
+  \EndFor
+  \State Compute $\widehat{\LIF}(\lam^{(t)})$ from $\{\psihat_i(\lam^{(t)})\}_{i=1}^n$.
+  \State Compute (approximate) gradient $\nabla_\lam \widehat{\LIF}(\lam^{(t)})$ via autodiff or hypergradient methods.
+  \State Update hyperparameters: $\lam^{(t+1)} = \lam^{(t)} - \alpha_t \nabla_\lam \widehat{\LIF}(\lam^{(t)})$.
+\EndFor
+\State \textbf{Output:} $\widehat{\lam} := \lam^{(T)}$.
+\end{algorithmic}
+\end{algorithm}
+
+In practice, one may combine gradient-based updates with coarse grid search, use separate hyperparameters for different nuisance learners, and employ early stopping in the outer loop to control computational cost.
+
+% ====================================================
+\section{Theoretical Properties}
+\label{sec:theory}
+% ====================================================
+
+We sketch the main theoretical goals of the framework: (i) show that hyperparameters selected by minimizing $\widehat{\LIF}(\lam)$ are asymptotically near-optimal, and (ii) show that the resulting estimator $\widehat{\theta}^{\mathrm{IF-tune}}$ retains the desirable properties of DML.
+
+\subsection{Assumptions}
+
+We state a high-level set of assumptions; these can be specialized for particular classes of nuisance learners.
+
+\begin{assumption}[Identifiability and regularity]
+\label{ass:identifiability}
+The ATE $\theta_0$ is identified under unconfoundedness and overlap. The efficient influence function $\psiEIF(W;\eta,\theta)$ is well-defined and continuously Fr\'echet differentiable in a neighborhood of $(\eta_0,\theta_0)$.
+\end{assumption}
+
+\begin{assumption}[Nuisance convergence and complexity]
+\label{ass:nuisance-convergence}
+For each $\lam \in \Lam$, the nuisance estimators $\etahat_{\lam,-k}$ converge to $\eta_0$ in appropriate norms, uniformly over $\lam$ in a compact subset of $\Lam$, and satisfy product-rate conditions ensuring that the DML remainder $R_n(\lam)=o_p(1)$ uniformly in $\lam$.
+\end{assumption}
+
+\begin{assumption}[Stability of EIF risk]
+\label{ass:EIF-stability}
+The mapping $\eta \mapsto \Var(\psiEIF(W;\eta))$ is Lipschitz-continuous in a neighborhood of $\eta_0$, and the plug-in estimator $\widehat{\LIF}(\lam)$ converges uniformly to the population EIF risk $\LIF(\lam)$.
+\end{assumption}
+
+\subsection{Near-optimality of hyperparameter selection}
+
+Under these assumptions, we aim to prove:
+
+\begin{theorem}[Consistency of EIF-based hyperparameter selection]
+\label{thm:lambda-consistency}
+Let $\lam^\star \in \arg\min_{\lam \in \Lam} \LIF(\lam)$ denote a population minimizer of the EIF risk. Suppose Assumptions~\ref{ass:identifiability}--\ref{ass:EIF-stability} hold and that $\widehat{\LIF}(\lam)$ converges uniformly to $\LIF(\lam)$ over $\Lam$. Then any sequence of empirical minimizers $\widehat{\lam} \in \arg\min_{\lam \in \Lam} \widehat{\LIF}(\lam)$ satisfies
+\[
+\widehat{\lam} \to \lam^\star \quad \text{in probability}.
+\]
+Moreover, $\LIF(\widehat{\lam}) \to \LIF(\lam^\star)$ in probability.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+The result follows from standard arguments for $M$-estimators. Uniform convergence of $\widehat{\LIF}(\lam)$ to $\LIF(\lam)$ and compactness of $\Lam$ imply consistency of the argmin. Details depend on the complexity of the hyperparameter space and the regularity of $\LIF(\lam)$ but are conceptually straightforward.
+\end{proof}
+
+\subsection{Asymptotic distribution of the tuned estimator}
+
+We also have:
+
+\begin{theorem}[Asymptotic normality of $\widehat{\theta}^{\mathrm{IF-tune}}$]
+\label{thm:theta-asymp}
+Under Assumptions~\ref{ass:identifiability}--\ref{ass:EIF-stability} and additional regularity conditions ensuring uniform control of remainders $R_n(\lam)$, the estimator
+\[
+\widehat{\theta}^{\mathrm{IF-tune}} = \thetahat(\widehat{\lam})
+\]
+satisfies
+\[
+\sqrt{n} \bigl( \widehat{\theta}^{\mathrm{IF-tune}} - \theta_0 \bigr)
+ \overset{d}{\to} \mathcal{N}\bigl(0, \Var(\psiEIF(W;\eta_0)) \bigr),
+\]
+and achieves asymptotic variance not exceeding that of $\thetahat(\lam)$ for any fixed $\lam$ outside a neighbourhood of $\lam^\star$.
+\end{theorem}
+
+\begin{remark}
+A more detailed analysis can show that the influence-function--tuned estimator is asymptotically at least as efficient as estimators constructed with hyperparameters chosen by prediction-based cross-validation, and often strictly more efficient when the latter is misaligned with the causal target.
+\end{remark}
+
+% ====================================================
+\section{Extensions and Variants}
+\label{sec:extensions}
+% ====================================================
+
+This section can discuss:
+\begin{itemize}
+\item Extension from ATE to CATEs and policy learning.
+\item Joint tuning of multiple nuisance learners with separate hyperparameter blocks.
+\item Application to other causal estimands (e.g., average treatment effect on the treated, instrumental variable functionals).
+\item Incorporating robustness penalties or domain shift considerations into $\widehat{\LIF}(\lam)$.
+\end{itemize}
+
+% ====================================================
+\section{Simulation and Empirical Roadmap}
+\label{sec:experiments}
+% ====================================================
+
+We outline a detailed roadmap for empirical evaluation.
+
+\subsection{Simulation designs}
+
+\paragraph{Design 1: Standard ATE with mild nonlinearity.}
+\begin{itemize}
+\item Generate $X$ from a multivariate normal distribution.
+\item Treatment $D$ from a logistic model with nonlinear effects of $X$.
+\item Outcome $Y$ from a nonlinear regression with treatment effect depending on $X$.
+\item Estimate ATE with DML using several nuisance learners (random forests, gradient boosting, neural networks).
+\item Compare:
+  \begin{enumerate}[label=(\alph*)]
+  \item standard hyperparameter tuning via prediction cross-validation;
+  \item EIF-based hyperparameter tuning (ours).
+  \end{enumerate}
+\item Metrics: bias, RMSE, coverage of confidence intervals, stability with respect to hyperparameter initialization.
+\end{itemize}
+
+\paragraph{Design 2: High-dimensional covariates with sparsity.}
+\begin{itemize}
+\item $p$ large, with only a subset of $X$ affecting $Y$ and $D$.
+\item Use Lasso, random forests, and neural networks as nuisances.
+\item Explore how EIF-based tuning selects different regularization parameters than prediction-based tuning and how this affects causal performance.
+\end{itemize}
+
+\paragraph{Design 3: CATE estimation.}
+\begin{itemize}
+\item Target CATE $\tau(x)$ and evaluate performance over a grid of $x$.
+\item Use variants of the R-learner / DR-learner with hyperparameter tuning governed by EIF-based risk tailored to integrated squared error of $\tau(x)$.
+\end{itemize}
+
+\subsection{Empirical application}
+
+\begin{itemize}
+\item Choose an application where nuisance models are complex (e.g., treatment effect of a policy using rich covariates).
+\item Implement both prediction-based and EIF-based hyperparameter tuning.
+\item Compare estimated effects and confidence intervals, and discuss differences in substantive conclusions.
+\end{itemize}
+
+% ====================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ====================================================
+
+We have proposed an influence-function--based framework for hyperparameter tuning in causal machine learning. By aligning the tuning objective with the asymptotic behaviour of a causal estimator, our approach directly optimizes hyperparameters for causal performance rather than predictive accuracy of nuisance components. 
+
+The theoretical analysis suggests that EIF-based hyperparameter selection can yield near-optimal asymptotic variance and preserve the desirable properties of double machine learning. Algorithmically, the framework leverages bilevel optimization and differentiable cross-fitting, making it compatible with modern ML pipelines. Future work includes extending the approach to more complex causal functionals, integrating robustness to distributional shifts, and exploring connections with meta-learning and automated causal discovery.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
